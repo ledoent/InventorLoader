@@ -15,7 +15,7 @@ import traceback, Part, FreeCAD, re
 
 from importerUtils     import *
 from FreeCAD           import Vector as VEC, Placement as PLC, Matrix as MAT, Base
-from math              import inf, pi, fabs, degrees, asin, sin, cos, tan, atan2, ceil, e, cosh, sinh, tanh, acos, acosh, asin, asinh, atan, atanh, log, sqrt, exp, log10
+from math              import inf, pi, fabs, degrees, asin, sin, cos, tan, atan2, ceil, floor, e, cosh, sinh, tanh, acos, acosh, asin, asinh, atan, atanh, log, sqrt, exp, log10
 from importerConstants import MIN_0, MIN_PI, MIN_PI2, MIN_INF, MAX_2PI, MAX_PI, MAX_PI2, MAX_INF, MAX_LEN, CENTER, DIR_X, DIR_Y, DIR_Z, ENCODING_FS
 
 V2D = Base.Vector2d
@@ -1280,6 +1280,50 @@ class BS_Surface(BS_Curve):
 		self.vKnots    = ()        # tuple of float
 		self.vPeriodic = vPeriodic # boolean
 		self.vDegree   = vDegree          # int
+HELIX_TOLERANCE = 1e-6 # allowed deviation of a helix B-spline, relative to the radius
+
+def isHelixLine(surface):
+	'''True for an Autodesk ASM 'helix_spl_line' surface (thread flank), also behind a 'ref'.'''
+	if (isinstance(surface, SurfaceSpline) and (surface.subtype == 'ref')):
+		surface = surface.getSurface()
+	return isinstance(surface, SurfaceSpline) and (getattr(surface, 'subtype', None) == 'helix_spl_line')
+
+def buildHermiteBSpline(evaluate, t0, t1, spansPerTurn, reduce = True):
+	'''Degree 7 B-spline through the curve evaluate(t) -> (point, 1st, 2nd, 3rd derivative), matching all four
+	at every knot (C3). Knots sit on a fixed grid of spansPerTurn per 2pi, so curves sharing a parameter range
+	get the same knots.'''
+	h  = 2 * pi / spansPerTurn
+	ts = [k * h for k in range(int(floor(t0 / h)) + 1, int(ceil(t1 / h)))]
+	ts = [t0] + [t for t in ts if ((t - t0 > h / 4) and (t1 - t > h / 4))] + [t1]
+	poles = []
+	for ta, tb in zip(ts[:-1], ts[1:]):
+		d = tb - ta
+		a0, a1, a2, a3 = evaluate(ta)
+		b0, b1, b2, b3 = evaluate(tb)
+		p1 = a0 + a1 * (d / 7)
+		p2 = p1 * 2 - a0 + a2 * (d * d / 42)
+		p3 = p2 * 3 - p1 * 3 + a0 + a3 * (d ** 3 / 210)
+		p6 = b0 - b1 * (d / 7)
+		p5 = p6 * 2 - b0 + b2 * (d * d / 42)
+		p4 = p5 * 3 - p6 * 3 + b0 - b3 * (d ** 3 / 210)
+		if (not poles):
+			poles.append(a0)
+		poles += [p1, p2, p3, p4, p5, p6, b0]
+	bsc = Part.BSplineCurve()
+	bsc.buildFromPolesMultsKnots(poles, [8] + [7] * (len(ts) - 2) + [8], ts, False, 7)
+	if (reduce):
+		for i in range(2, len(ts)):
+			bsc.removeKnot(i, 4, 1e-9) # the pieces join with C3, so this only drops redundant poles
+	return bsc
+
+def getMaxDeviation(bsc, evaluate):
+	knots = bsc.getKnots()
+	deviation = 0.0
+	for ta, tb in zip(knots[:-1], knots[1:]):
+		for t in (ta + (tb - ta) / 4, (ta + tb) / 2, tb - (tb - ta) / 4):
+			deviation = max(deviation, (bsc.value(t) - evaluate(t)[0]).Length)
+	return deviation
+
 class Helix(object):
 	def __init__(self):
 		self.radAngles = Interval(Range('I', 1.0), Range('I', 1.0))
@@ -1306,86 +1350,35 @@ class Helix(object):
 		return degrees(radApexAngle)
 	def isLeftHanded(self):
 		return (self.vecAxis.cross(self.dirMajor).getAngle(self.dirMinor) < 0.1)
-	def rotateShape(self, shape, vec_1, vec_2, vec_3):
-		angle = degrees(vec_1.getAngle(vec_2))
-		if (angle > 1e-5):
-			axis = vec_1.cross(vec_2) if (angle != 180.0) else vec_3
-			shape.rotate(PLC(CENTER, axis, angle))
-	@staticmethod
-	def calcSteps(a, b, numSegments = 6):
-		startSegment = 0.05 # ~1 degree to smooth start
-		steps = [a, a + startSegment]
+	def evaluate(self, t):
+		'''Point and first three derivatives at the angle t (radians):
+		C(t) = center + (1 + a*q) * (major*cos(t) + minor*sin(t)) + pitch*q, with q = t/2pi.
+		The pitch counts from t = 0, not from the start of the curve's range.'''
+		q  = t / (2 * pi)
+		f  = 1 + self.facApex * q
+		f1 = self.facApex / (2 * pi)
+		r0, r1 = self.getRadial(t)
+		c0 = self.posCenter + r0 * f + self.dirPitch * q
+		c1 = r1 * f + r0 * f1 + self.dirPitch * (1 / (2 * pi))
+		c2 = r1 * (2 * f1) - r0 * f
+		c3 = r1 * -f - r0 * (3 * f1)
+		return c0, c1, c2, c3
 
-		d = (b - a)
-		step = d / int(ceil(numSegments * d / 2 / pi)) # number of segments per turn
-		c = a
-		while c < (b - startSegment):
-			c += step
-			steps.append(c)
-
-		steps.insert(len(steps)-1, b - startSegment)
-
-		return steps
-	@staticmethod
-	def calcPoint(u, min_U, a, r_maj, r_min, handed, pitch):
-		delta_U = (u - min_U) / 2 / pi
-		fac     = 1 + a * delta_U
-		x       = r_maj * fac * cos(u)
-		y       = r_min * fac * sin(u) * handed
-		z       = pitch * delta_U
-		return VEC(x, y, z)
+	def getRadial(self, t):
+		'''major*cos(t) + minor*sin(t) and its derivative.'''
+		return self.dirMajor * cos(t) + self.dirMinor * sin(t), self.dirMinor * cos(t) - self.dirMajor * sin(t)
 
 	def build(self):
-		# TODO: see InporterViewProvider._Coil._makeHelix(self, coil) instead:
-		# line = Part.Line(self.posCenter, self.posCenter + self.vecAxis)
-		# radius = line.projectPoint(self.Profile.Shape.CenterOfMass, "LowerDistance")
-		# helix = Part.makeLongHelix(slef.getPitch(), self.getHeight(), self.getRadius(), self.getApexAngle(), self.isLeftHanded())
-		# self.pathWires.append(helix)
-
-		min_U   = self.radAngles.getLowerLimit()
-		max_U   = self.radAngles.getUpperLimit()
-		r_maj   = self.dirMajor.Length
-		r_min   = self.dirMinor.Length
-		pitch   = self.dirPitch.Length
-		steps_U = Helix.calcSteps(min_U, max_U)
-		handed  = 1 if (self.isLeftHanded()) else -1
-		points  = []
-
-		for u in steps_U:
-			c = Helix.calcPoint(u, min_U, self.facApex, r_maj, r_min, handed, pitch)
-			points.append(c)
-
-		# bring the helix into the correct position:
-		helix = Part.BSplineCurve()
-		helix.interpolate(points)
-		self.rotateShape(helix, DIR_X, VEC(self.dirMajor.x, self.dirMajor.y, 0), DIR_Z)
-		self.rotateShape(helix, DIR_Z, self.vecAxis, DIR_X)
-		helix.translate(self.posCenter)
-		return helix.toShape()
-
-	def buildSurfaceLine(self, p1, p2):
-		min_U   = self.radAngles.getLowerLimit()
-		max_U   = self.radAngles.getUpperLimit()
-		r_maj   = self.dirMajor.Length
-		r_min   = self.dirMinor.Length
-		pitch   = self.dirPitch.Length
-		steps_U = Helix.calcSteps(min_U, max_U, 8)
-		handed  = 1 if (self.isLeftHanded()) else -1
-		points  = []
-
-		for u  in steps_U:
-			c = Helix.calcPoint(u, min_U, self.facApex, r_maj, r_min, handed, pitch)
-			m = MAT(cos(u), sin(u), 0, 0, -sin(u), cos(u), 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)
-			p_1 = m.multiply(p1) + c
-			p_2 = m.multiply(p2) + c
-			points.append((p_1, p_2))
-
-		# bring the helix into the correct position:
-		helix = Part.BSplineSurface()
-		helix.interpolate(points)
-		self.rotateShape(helix, DIR_X, VEC(self.dirMajor.x, self.dirMajor.y, 0), DIR_Z)
-		self.rotateShape(helix, DIR_Z, self.vecAxis, DIR_X)
-		helix.translate(self.posCenter)
+		t0 = self.radAngles.getLowerLimit()
+		t1 = self.radAngles.getUpperLimit()
+		if (not (t1 > t0)):
+			return None
+		radius    = self.dirMajor.Length * max(fabs(1 + self.facApex * t0 / (2 * pi)), fabs(1 + self.facApex * t1 / (2 * pi)))
+		tolerance = HELIX_TOLERANCE * max(radius, 1.0)
+		for spans in (6, 8, 12, 16):
+			helix = buildHermiteBSpline(self.evaluate, t0, t1, spans)
+			if (getMaxDeviation(helix, self.evaluate) <= tolerance):
+				break
 		return helix.toShape()
 
 class Range(object):
@@ -4011,7 +4004,7 @@ class SurfaceSpline(Surface):
 #					path = self.path.build(None, None)
 #					if (path):
 #						self.shape = Part.Wire(path.Edges).makePipeShell(profile)
-			elif (self.subtype == 'helix_spl_circ'):
+			elif ((self.subtype == 'helix_spl_circ') and (self.path.shape is not None)):
 				path = self.path.shape
 				center1 = path.firstVertex().Point
 				center2 = path.lastVertex().Point
