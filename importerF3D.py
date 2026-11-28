@@ -8,7 +8,6 @@ from zipfile           import is_zipfile, ZipFile
 from FreeCAD           import ParamGet
 from Acis              import AcisReader
 from importerFreeCAD   import createGroup
-from ImportGui         import insert
 from importerConstants import REF_CHILD, REF_CROSS, REF_PARENT
 from importerConstants import VAL_DATETIME, VAL_ENUM, VAL_GUESS, VAL_REF, VAL_STR8, VAL_STR16, VAL_UINT8, VAL_UINT16, VAL_UINT32, VAL_UINT64, VAL_FORMAT
 import traceback
