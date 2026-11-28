@@ -866,7 +866,8 @@ def getText8(data, offset, l):
 	try:
 		txt = data[i: end].decode(ENCODING_FS)
 	except:
-		txt = data[i: end].decode('cp1252', errors='replace') # 'ansi' is a Windows-only codec
+		# Windows: the system's ANSI code page ('ansi' is Python's alias for 'mbcs', which exists only there)
+		txt = data[i: end].decode('mbcs' if (os.name == 'nt') else 'cp1252', errors='replace')
 	if (txt[-1:] == '\0'):
 		txt = txt[:-1]
 
