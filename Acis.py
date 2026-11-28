@@ -4992,6 +4992,16 @@ def version2int(version):
 
 ACIS_REF_NONE = AcisChunkEntityRef(-1)
 
+FUSION_PRODUCT = 'Autodesk Neutron' # product id of the B-rep streams in Fusion files (.smb, .smbh)
+FUSION_SCALE   = 10.0               # mm per unit: Fusion always stores centimetres
+
+def setFusionScale(header):
+	'''Fusion's history streams (.smbh) carry 20, 40, 70 or more in the scale field, which is not a unit. The same
+	bodies in Fusion's .smb streams and in Fusion's own STEP exports agree with 10, and their transforms are identity.'''
+	if ((header.prodId == FUSION_PRODUCT) and (header.scale != FUSION_SCALE)):
+		logInfo(u"    ... Fusion B-rep: header scale %g ignored, using %g mm per unit (cm)", header.scale, FUSION_SCALE)
+		header.scale = FUSION_SCALE
+
 class AcisReader(object):
 	def __init__(self, stream):
 		super(AcisReader, self).__init__()
@@ -5128,6 +5138,7 @@ class AcisReader(object):
 			self.header.scale  = fabs(float(tokens[0])) # prevent STEP importer from handling negative scales -> "Cannot compute Inventor representation for the shape of Part__Feature"
 			self.header.resabs = float(tokens[1])
 			self.header.resnor = float(tokens[2])
+			setFusionScale(self.header)
 		return
 
 	def _readHeaderBinary(self):
@@ -5152,6 +5163,7 @@ class AcisReader(object):
 			self.header.scale   = self._readChunkBinary().val
 			self.header.resabs  = self._readChunkBinary().val
 			self.header.resnor  = self._readChunkBinary().val
+			setFusionScale(self.header)
 			if (self.header.prodId == 'SpaceClaim'):
 				global _getStr_, _handle_topology_, _set_attribute_
 				_getStr_ = _getStr_SpaceClaim
