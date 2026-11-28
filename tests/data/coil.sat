@@ -1,0 +1,41 @@
+22400 0 1 2
+30 Autodesk Translation Framework 21 ASM 224.3.0.65535 OSX 24 Sat Jul  7 16:00:00 2018
+10 9.999999999999999547e-07 1.000000000000000036e-10
+asmheader $-1 -1 @13 224.3.0.65535 #
+body $-1 711 $-1 $2 $-1 $-1 #
+lump $-1 -1 $-1 $-1 $3 $1 #
+shell $-1 -1 $-1 $-1 $-1 $4 $-1 $2 #
+face $5 712 $-1 $6 $7 $3 $-1 $8 forward single #
+NMx_Feature_Orientation-NamingMatching-attrib $-1 -1 $9 $-1 $4 38 $10 $11 #
+face $12 713 $-1 $13 $14 $3 $-1 $15 reversed single #
+loop $-1 -1 $-1 $-1 $16 $4 #
+spline-surface $-1 -1 $-1 reversed { helix_spl_circ 22000 F -3.14159 F 3.14159 F 0 F 32.9867 1.5708 F 0 F 32.9867 1.95001 -0.950013 -2.85004 0.0238366 0.00238366 0.00715097 -0 -0.0237171 0.00790569 -0.0189521 0.0189521 0.0568564 0.109776 -0.301511 0.301511 0.904534 null_surface null_surface nullbs nullbs 0.005 } I I I I #
+NMx_Sweep_Generated_Brep_tag-NMx_Brep_Name_tag-NMx_Brep_tag-NamingMatching-attrib $-1 -1 $-1 $5 $4 38 1 1259 -1 9 0 20 0 0 0 0 0 0 0 #
+intcurve-curve $-1 -1 $-1 forward { helix_int_cur 22000 F 0 F 32.9867 1.95001 -0.950013 -2.85004 0.0238366 0.00238366 0.00715097 -0 -0.0237171 0.00790569 -0.0189521 0.0189521 0.0568564 0.109776 -0.301511 0.301511 0.904534 null_surface null_surface nullbs nullbs } I I #
+ellipse-curve $-1 -1 $-1 2.18838 -0.926177 -2.77853 -4.16334e-17 0.948683 -0.316228 -0.00150756 0.00150756 0.00452267 1 I I #
+NMx_Sweep_Generated_Brep_tag-NMx_Brep_Name_tag-NMx_Brep_tag-NamingMatching-attrib $-1 -1 $-1 $-1 $6 38 1 1259 -1 0 0 4 0 0 0 0 0 0 0 #
+face $17 714 $-1 $-1 $18 $3 $-1 $19 forward single #
+loop $-1 -1 $-1 $-1 $20 $6 #
+plane-surface $-1 -1 $-1 2.18838 -0.926177 -2.77853 9.10997e-17 -0.948683 0.316228 1.32205e-16 -0.316228 -0.948683 forward_v I I I I #
+coedge $-1 -1 $-1 $21 $22 $20 $23 reversed $7 0 $-1 #
+NMx_Sweep_Generated_Brep_tag-NMx_Brep_Name_tag-NMx_Brep_tag-NamingMatching-attrib $-1 -1 $-1 $-1 $13 38 1 1259 -1 0 0 12 0 0 0 0 0 0 0 #
+loop $-1 -1 $-1 $-1 $24 $13 #
+plane-surface $-1 -1 $-1 0.955026 -0.328884 0.259542 -0.953463 -0.0953463 -0.286039 0.28748 -0.00144101 -0.957786 forward_v I I I I #
+coedge $-1 -1 $-1 $20 $20 $16 $23 forward $14 0 $-1 #
+coedge $-1 -1 $-1 $25 $16 $22 $26 forward $7 0 $-1 #
+coedge $-1 -1 $-1 $16 $25 $21 $26 reversed $7 0 $-1 #
+edge $27 715 $-1 $28 -3.14159 $28 3.14159 $20 $29 forward @7 unknown #
+coedge $-1 -1 $-1 $24 $24 $25 $30 forward $18 0 $-1 #
+coedge $-1 -1 $-1 $22 $21 $24 $30 reversed $7 0 $-1 #
+edge $-1 716 $-1 $28 0 $31 32.9867 $21 $32 forward @7 tangent #
+NMx_Generated_Brep_tag-NMx_Brep_Name_tag-NMx_Brep_tag-NamingMatching-attrib $-1 -1 $-1 $-1 $23 38 1 1259 -1 9 0 2 #
+vertex $-1 -1 $-1 $23 0 $33 #
+ellipse-curve $-1 -1 $-1 2.18838 -0.926177 -2.77853 -5.97361e-17 0.948683 -0.316228 -0.00150756 0.00150756 0.00452267 1 I I #
+edge $34 717 $-1 $31 -3.14159 $31 3.14159 $25 $35 forward @7 unknown #
+vertex $-1 -1 $-1 $26 1 $36 #
+intcurve-curve $-1 -1 $-1 forward { helix_int_cur 22000 F 0 F 32.9867 1.96509 -0.965089 -2.89527 0.0238366 0.00238366 0.00715097 -0 -0.0237171 0.00790569 -0.0189521 0.0189521 0.0568564 0.109776 -0.301511 0.301511 0.904534 null_surface null_surface nullbs nullbs } I I #
+point $-1 -1 $-1 2.20345 -0.941252 -2.82376 #
+NMx_Sweep_Generated_Brep_tag-NMx_Brep_Name_tag-NMx_Brep_tag-NamingMatching-attrib $-1 -1 $-1 $-1 $30 38 1 1259 -1 9 0 10 0 0 0 0 0 0 0 #
+ellipse-curve $-1 -1 $-1 0.955026 -0.328884 0.259542 -0.953463 -0.0953463 -0.286039 -0.00150756 0.00150756 0.00452267 1 I I #
+point $-1 -1 $-1 0.970101 -0.343959 0.214316 #
+End-of-ASM-data

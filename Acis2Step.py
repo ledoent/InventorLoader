@@ -36,6 +36,11 @@ _cylinders       = {}
 _planes          = {}
 _spheres         = {}
 _curveBSplines   = {}
+_surfaceCurves   = {}
+_helixChecked    = set()
+_uncertainty     = 1e-7
+PCURVE_TOLERANCE = 1e-4 # max. distance (relative to the thread radius) between an edge and its pcurve on the face
+_pcurveContext   = None
 _assignments     = {}
 _entities        = []
 _colorPalette    = {}
@@ -60,7 +65,7 @@ def _dbl2str(d):
 	if (math.fabs(d) > 5e5):
 		s = ('%E' % d).split('E')
 		return s[0].rstrip('0') + 'E+' + s[1][1:].lstrip('0')
-	if (math.fabs(d) < 5e-5):
+	if (math.fabs(d) < 1e-4): # repr() writes these as '7e-05', which STEP readers don't take
 		s = ('%E' % d).split('E')
 		return s[0].rstrip('0') + 'E-' + s[1][1:].lstrip('0')
 	s = u"%r" %(d)
@@ -165,6 +170,15 @@ def assignColor(color, item, context):
 
 def _createTransformation(ref1, ref2, idt):
 	return ListEntity(REPRESENTATION_RELATIONSHIP(None, ref1, ref2), REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION(idt), SHAPE_REPRESENTATION_RELATIONSHIP())
+
+def _getUncertainty(satHeader):
+	'''The model's own resolution (ACIS resabs) in mm, kept within 1e-7 .. 1e-4. OCCT's STEP reader drops pcurves
+	whose ends miss their vertices by more than the declared uncertainty, and ACIS data only agrees with itself to
+	about its resolution.'''
+	try:
+		return min(max(satHeader.resabs * satHeader.scale, 1e-7), 1e-4)
+	except Exception:
+		return 1e-7
 
 def _createUnit(tolerance):
 	unit     = UNIT()
@@ -522,10 +536,181 @@ def _createCurve(acisCurve):
 		return _createCurveStraight(acisCurve)
 	return None
 
-def _createCoEdge(acisCoEdge):
+def _getSurfaceOf(acisCoEdge):
+	loop = None if (acisCoEdge is None) else acisCoEdge.getOwner()
+	if (not isinstance(loop, Acis.Loop)):
+		return None
+	surface = loop.getFace().getSurface()
+	if (isinstance(surface, Acis.SurfaceSpline) and (surface.subtype == 'ref')):
+		surface = surface.getSurface()
+	return surface
+
+def _isHelix(acisCurve):
+	return isinstance(acisCurve, Acis.CurveInt) and (acisCurve.subtype == 'helix_int_cur')
+
+def _isThreadEdge(acisCoEdge):
+	'''An edge of a thread flank. Decided from both faces, so both coedges share one STEP curve.'''
+	return Acis.isHelixLine(_getSurfaceOf(acisCoEdge)) or Acis.isHelixLine(_getSurfaceOf(acisCoEdge.getPartner()))
+
+def _checkHelixEnds(acisEdge, acisCurve):
+	'''A helix that misses its own vertices is read wrongly. Say so instead of exporting it silently.'''
+	if (acisEdge.index in _helixChecked):
+		return
+	_helixChecked.add(acisEdge.index)
+	shape = acisCurve.build()
+	start, end = acisEdge.getStart(), acisEdge.getEnd()
+	if ((shape is None) or (start is None) or (end is None)):
+		return
+	a, b = shape.Vertexes[0].Point, shape.Vertexes[-1].Point
+	gap = min(max((a - start).Length, (b - end).Length), max((a - end).Length, (b - start).Length))
+	if (gap > max(1e-3, 1e-6 * acisCurve.helix.dirMajor.Length)):
+		logError(u"    ... helix -%d misses its vertices by %g mm: its data is probably read at the wrong scale", acisCurve.index, gap)
+
+def _getCurveAsWritten(acisCurve):
+	'''Part curve parametrised exactly like the B-spline STEP curve written for an intcurve (see _createCurveInt),
+	None for other curves.'''
+	if (not isinstance(acisCurve, Acis.CurveInt)):
+		return None
+	spline = getattr(acisCurve, 'spline', None)
+	if (spline):
+		bsc = Part.BSplineCurve()
+		if (spline.rational):
+			bsc.buildFromPolesMultsKnots(spline.poles, spline.uMults, spline.uKnots, False, spline.uDegree, spline.weights)
+		else:
+			bsc.buildFromPolesMultsKnots(spline.poles, spline.uMults, spline.uKnots, False, spline.uDegree)
+		return bsc
+	shape = acisCurve.build()
+	if (isinstance(shape, Part.Edge) and isinstance(shape.Curve, Part.BSplineCurve)):
+		return shape.Curve
+	return None
+
+def _createPCurveContext():
+	global _pcurveContext
+	if (_pcurveContext is None):
+		_pcurveContext = UNIT()
+		_pcurveContext.entities = (GEOMETRIC_REPRESENTATION_CONTEXT(2), PARAMETRIC_REPRESENTATION_CONTEXT(), REPRESENTATION_CONTEXT('2D SPACE', ''))
+	return _pcurveContext
+
+def _createLine2D(uv0, uv1, t0, t1):
+	'''Straight pcurve as a degree 1 B-spline, parametrised like its 3D curve (t0..t1), so no reparametrisation is needed.'''
+	points = [CARTESIAN_POINT('', [float(uv0[0]), float(uv0[1])]), CARTESIAN_POINT('', [float(uv1[0]), float(uv1[1])])]
+	return B_SPLINE_CURVE_WITH_KNOTS(name='', degree=1, points=points, form='UNSPECIFIED', closed=False, selfIntersecting=False, mults=[2, 2], knots=[t0, t1], form2='UNSPECIFIED')
+
+def _getHelixPCurve(bsc, acisSurface, surface):
+	'''Straight pcurve of a helix edge on a thread flank or on the cylinder it winds around, as
+	('line', uv0, uv1, t0, t1). None if the helix doesn't lie on the surface.'''
+	t0, t1 = bsc.FirstParameter, bsc.LastParameter
+	if (Acis.isHelixLine(acisSurface)):
+		bss = acisSurface.buildHelixLine()
+		if (bss is None):
+			return None
+		uv0 = acisSurface.getHelixLineParameter(bsc.value(t0)) or bss.parameter(bsc.value(t0))
+		uv1 = acisSurface.getHelixLineParameter(bsc.value(t1)) or bss.parameter(bsc.value(t1))
+		pos = lambda u, v: bss.value(u, v)
+		size = acisSurface.path.helix.dirMajor.Length
+	elif (hasattr(surface, '_frame')):
+		center, axis, ref, radius = surface._frame
+		X = (ref - axis * ref.dot(axis)).normalize()
+		Y = axis.cross(X)
+		def angleHeight(p):
+			d = p - center
+			return math.atan2(d.dot(Y), d.dot(X)), d.dot(axis)
+		a0, h0 = angleHeight(bsc.value(t0))
+		a1, h1 = angleHeight(bsc.value(t1))
+		d = bsc.value(t0) - center
+		turn = 1.0 if (bsc.tangent(t0)[0].dot(axis.cross(d)) > 0) else -1.0
+		uv0, uv1 = (a0, h0), (a0 + turn * (t1 - t0), h1) # the angle runs with t, so it unwraps over all turns
+		pos = lambda u, v: center + (X * math.cos(u) + Y * math.sin(u)) * radius + axis * v
+		size = radius
+	else:
+		return None
+	for i in range(1, 32):
+		f = i / 32.0
+		u = uv0[0] + (uv1[0] - uv0[0]) * f
+		v = uv0[1] + (uv1[1] - uv0[1]) * f
+		if ((pos(u, v) - bsc.value(t0 + (t1 - t0) * f)).Length > PCURVE_TOLERANCE * max(size, 1.0)):
+			return None
+	return ('line', uv0, uv1, t0, t1)
+
+def _getFlankPCurve(bsc, acisSurface):
+	'''pcurve of a non-helix flank edge (where the thread runs out), interpolated through points mapped to (u, t),
+	as ('bspline', c2d). None if it doesn't stay on the flank.'''
+	bss = acisSurface.buildHelixLine()
+	if (bss is None):
+		return None
+	t0, t1 = bsc.FirstParameter, bsc.LastParameter
+	params = [t0 + (t1 - t0) * i / 16.0 for i in range(17)]
+	uvs = [acisSurface.getHelixLineParameter(bsc.value(t)) for t in params]
+	if (None in uvs):
+		return None
+	c2d = Part.Geom2d.BSplineCurve2d()
+	c2d.interpolate([Acis.V2D(u, v) for u, v in uvs], Parameters=params)
+	size = max(acisSurface.path.helix.dirMajor.Length, 1.0)
+	for i in range(33): # also between the interpolation points, where the pcurve isn't exact by construction
+		t = t0 + (t1 - t0) * i / 32.0
+		uv = c2d.value(t)
+		if ((bss.value(uv.x, uv.y) - bsc.value(t)).Length > PCURVE_TOLERANCE * size):
+			return None
+	return ('bspline', c2d)
+
+def _getThreadPCurve(bsc, acisCurve, acisSurface, surface):
+	if (bsc is None):
+		return None
+	if (_isHelix(acisCurve)):
+		return _getHelixPCurve(bsc, acisSurface, surface)
+	if (Acis.isHelixLine(acisSurface)):
+		return _getFlankPCurve(bsc, acisSurface)
+	return None
+
+def _createPCurve(surface, data):
+	if (data[0] == 'line'):
+		curve = _createLine2D(data[1], data[2], data[3], data[4])
+	else:
+		c2d = data[1]
+		points = [CARTESIAN_POINT('', [float(p.x), float(p.y)]) for p in c2d.getPoles()]
+		curve = B_SPLINE_CURVE_WITH_KNOTS(name='', degree=c2d.Degree, points=points, form='UNSPECIFIED', closed=False, selfIntersecting=False, mults=c2d.getMultiplicities(), knots=c2d.getKnots(), form2='UNSPECIFIED')
+	return PCURVE('', surface, DEFINITIONAL_REPRESENTATION('', [curve], _createPCurveContext()))
+
+def _createThreadSurfaceCurve(curve, acisCurve, acisCoEdge, surface):
+	'''Thread faces are long: OCCT would project their edges onto them, which takes seconds per edge. Give it the
+	exact pcurves instead (straight lines for helices, interpolated for the run-out edges). An edge only becomes a
+	SURFACE_CURVE if its flank pcurve can be made, so a SURFACE_CURVE never lacks pcurves; otherwise, or on any
+	error, the plain curve is written and OCCT computes the pcurves as before.'''
+	global _surfaceCurves
+	sc = _surfaceCurves.get(curve.id)
+	if (sc is None):
+		sc = curve
+		try:
+			flank = _getSurfaceOf(acisCoEdge if (Acis.isHelixLine(_getSurfaceOf(acisCoEdge))) else acisCoEdge.getPartner())
+			bsc = _getCurveAsWritten(acisCurve)
+			data = _getThreadPCurve(bsc, acisCurve, flank, None)
+			if (data is not None):
+				sc = SURFACE_CURVE('', curve)
+				sc._bsc   = bsc
+				sc._flank = (flank, data) # reused when the flank's face is written
+				sc._done  = []
+		except Exception as e:
+			logWarning(u"    ... no pcurves for edge -%d (%s)", acisCoEdge.getEdge().index, e)
+		_surfaceCurves[curve.id] = sc
+	if (isinstance(sc, SURFACE_CURVE) and (surface is not None) and (surface not in sc._done)):
+		sc._done.append(surface)
+		acisSurface = _getSurfaceOf(acisCoEdge)
+		try:
+			data = sc._flank[1] if (acisSurface is sc._flank[0]) else _getThreadPCurve(sc._bsc, acisCurve, acisSurface, surface)
+			if (data is not None):
+				sc.pcurves.append(_createPCurve(surface, data))
+		except Exception as e:
+			logWarning(u"    ... no pcurve for edge -%d on face -%d (%s)", acisCoEdge.getEdge().index, acisCoEdge.getOwner().getFace().index, e)
+	return sc
+
+def _createCoEdge(acisCoEdge, surface = None):
 	acisEdge  = acisCoEdge.getEdge()
 	acisCurve = acisEdge.getCurve()
 	curve     = _createCurve(acisCurve)
+	if (curve and _isHelix(acisCurve)):
+		_checkHelixEnds(acisEdge, acisCurve)
+	if (curve and _isThreadEdge(acisCoEdge)):
+		curve = _createThreadSurfaceCurve(curve, acisCurve, acisCoEdge, surface)
 	if (curve):
 		oe = ORIENTED_EDGE((acisCoEdge.sense == 'forward'))
 		p1 = _createVertexPoint(acisEdge.getStart())
@@ -535,14 +720,14 @@ def _createCoEdge(acisCoEdge):
 		return oe
 	return None
 
-def _createBoundaries(acisLoops):
+def _createBoundaries(acisLoops, surface = None):
 	boundaries = []
 	isouter = True
 	for acisLoop in acisLoops:
 		coedges = acisLoop.getCoEdges()
 		edges = []
 		for acisCoEdge in coedges:
-			edge = _createCoEdge(acisCoEdge)
+			edge = _createCoEdge(acisCoEdge, surface)
 			if (edge):
 				edges.append(edge)
 		if (len(edges) > 0):
@@ -589,6 +774,7 @@ def _createSurfaceCone(center, axis, cosine, sine, major, sense):
 		radius = major.Length
 		if (isEqual1D(sine, 0.0)):
 			cone = CYLINDRICAL_SURFACE('', plc, radius)
+			cone._frame = (center, axis, major, radius) # STEP parameters: angle from 'major' around 'axis', height along 'axis'
 		else:
 			angle = math.fabs(math.asin(sine))
 			cone  = CONICAL_SURFACE('', plc, radius, angle)
@@ -667,6 +853,10 @@ def _createSurfaceSpline(acisFace):
 		surface = surface.getSurface()
 	if (surface.spline):
 		return _createSurfaceBS(surface, acisFace.sense)
+	if (surface.subtype == 'helix_spl_line'):
+		bss = surface.buildHelixLine()
+		if (bss is not None):
+			return _createSurfaceBSpline(bss, surface, acisFace.sense)
 	shape = acisFace.build()
 	if (isinstance(shape, Part.BSplineSurface)):
 		return _createSurfaceBSpline(shape, surface, acisFace.sense)
@@ -748,7 +938,7 @@ def _convertFace(acisFace, parentColor, context):
 		surface, sense = _createSurfaceFaceShape(acisFace)
 		if (surface):
 			face = ADVANCED_FACE('', surface, sense)
-			face.bounds = _createBoundaries(acisFace.getLoops())
+			face.bounds = _createBoundaries(acisFace.getLoops(), surface)
 			assignColor(color, face, context)
 			return [face]
 		else:
@@ -814,7 +1004,7 @@ def _convertLump(acisLump, name, appContext, parentColor, transformation):
 	prod_def_ctx    = PRODUCT_DEFINITION_CONTEXT(name + '_def_ctx', appContext, 'design')
 	prod_transf_def = PRODUCT_DEFINITION(name, prod_def_fmt, prod_def_ctx)
 	prod_def_shape  = PRODUCT_DEFINITION_SHAPE(name + '_def_shape', '', prod_transf_def)
-	unit  = _createUnit(1e-7)
+	unit  = _createUnit(_uncertainty)
 	lump  = SHELL_BASED_SURFACE_MODEL()
 	color = getColor(acisLump)
 
@@ -889,6 +1079,7 @@ def _convertBody(acisBody, appPrtDef):
 
 def _initExport():
 	global _pointsVertex, _pointsCartesian, _directions, _vectors
+	global _surfaceCurves, _pcurveContext
 	global _edgeCurves, _lines, _ellipses, _curveBSplines
 	global _cones, _cylinders, _planes, _spheres
 	global _assignments
@@ -910,6 +1101,9 @@ def _initExport():
 	_assignments.clear()
 	_colorPalette.clear()
 	_entities[:]= []
+	_surfaceCurves.clear()
+	_helixChecked.clear()
+	_pcurveContext = None
 	return
 
 def _finalizeExport():
@@ -934,6 +1128,10 @@ def _finalizeExport():
 	_curveBSplines.clear()
 	_assignments.clear()
 	_entities[:] = []
+	_surfaceCurves.clear()
+	_helixChecked.clear()
+	global _pcurveContext
+	_pcurveContext = None
 
 def _setExported(l, b):
 	if ((type(l) == dict) or (type(l) == list)):
@@ -1727,6 +1925,36 @@ class RATIONAL_B_SPLINE_CURVE(ReferencedEntity):
 	def _getParameters(self):
 		return super(RATIONAL_B_SPLINE_CURVE, self)._getParameters() + [self.weights]
 
+class SURFACE_CURVE(NamedEntity):
+	def __init__(self, name, curve, master = 'CURVE_3D'):
+		super(SURFACE_CURVE, self).__init__(name)
+		self.curve   = curve
+		self.pcurves = []
+		self.master  = _getE(master)
+	def _getParameters(self):
+		return super(SURFACE_CURVE, self)._getParameters() + [self.curve, self.pcurves, self.master]
+
+class PCURVE(NamedEntity):
+	def __init__(self, name, surface, representation):
+		super(PCURVE, self).__init__(name)
+		self.surface        = surface
+		self.representation = representation
+	def _getParameters(self):
+		return super(PCURVE, self)._getParameters() + [self.surface, self.representation]
+
+class DEFINITIONAL_REPRESENTATION(NamedEntity):
+	def __init__(self, name, items, context):
+		super(DEFINITIONAL_REPRESENTATION, self).__init__(name)
+		self.items   = items
+		self.context = context
+	def _getParameters(self):
+		return super(DEFINITIONAL_REPRESENTATION, self)._getParameters() + [self.items, self.context]
+
+class PARAMETRIC_REPRESENTATION_CONTEXT(ExportEntity):
+	def __init__(self):
+		super(PARAMETRIC_REPRESENTATION_CONTEXT, self).__init__()
+		self.has_been_exported = True
+
 class B_SPLINE_CURVE(ReferencedEntity):
 	def __init__(self, name='', degree=None, points=None, form=None, closed=None, selfIntersecting=None):
 		super(B_SPLINE_CURVE, self).__init__()
@@ -1851,7 +2079,7 @@ class GROUP(NamedEntity):
 #############################################################
 
 def export(filename, satHeader, satBodies):
-	global _scale, _entities
+	global _scale, _entities, _uncertainty
 
 	dt     = datetime.now() # 2018-05-13T08:03:27-07:00
 	user   = getAuthor()
@@ -1863,6 +2091,7 @@ def export(filename, satHeader, satBodies):
 	_initExport()
 
 	_scale = satHeader.scale
+	_uncertainty = _getUncertainty(satHeader)
 
 	appPrtDef = APPLICATION_PROTOCOL_DEFINITION()
 
