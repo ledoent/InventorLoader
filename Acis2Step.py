@@ -60,7 +60,7 @@ def _dbl2str(d):
 	if (math.fabs(d) > 5e5):
 		s = ('%E' % d).split('E')
 		return s[0].rstrip('0') + 'E+' + s[1][1:].lstrip('0')
-	if (math.fabs(d) < 5e-5):
+	if (math.fabs(d) < 1e-4): # repr() writes these as '7e-05', which STEP readers don't take
 		s = ('%E' % d).split('E')
 		return s[0].rstrip('0') + 'E-' + s[1][1:].lstrip('0')
 	s = u"%r" %(d)
