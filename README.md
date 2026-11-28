@@ -22,6 +22,8 @@ This Addon also requires additional python packages:
 * https://pypi.python.org/pypi/xlwt - for writing embedded Excel workbooks
 * http://www.decalage.info/python/olefileio - olefile for reading Microsoft OLE(2)
     files.
+* https://pypi.org/project/ezdxf - for reading 3D solids from DXF files (only needed
+    for DXF import)
 
 ## Installation
 ### Automatic Install (recommended)
