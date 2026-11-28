@@ -2628,7 +2628,9 @@ class CurveInt(Curve):     # interpolated ('Bezier') curve "intcurve-curve"
 					if (shp is not None):
 						others.append(shp)
 				self.shape = curve.multiFuse(others)
-			elif (hasattr(self, 'surfaceProjection')):
+			elif ((self.shape is None) and hasattr(self, 'surfaceProjection')):
+				# only without a stored 3D curve: the 2D one is scaled like a length (readPoints2DList), which is wrong
+				# for angle parameters, and ACIS and OCCT parametrise analytic surfaces differently
 				s, c = self.surfaceProjection
 				self.shape = createBSplinesPCurve(c, s, self.sense)
 			elif (not self.curve is None):
