@@ -56,14 +56,22 @@ def createBody(root, name, shape, transform):
 
 def buildFaces(shells, root, name, transform):
 	faces = []
+	threads = 0
 
 	for shell in shells:
 		for face in shell.getFaces():
+			if (face.isThreadFace()):
+				# Native faces are cut out of their surface with generalFuse, which hangs on many-turn
+				# helices. 'convert to STEP' writes thread faces with exact pcurves instead.
+				threads += 1
+				continue
 			surface = face.build()
 			if (surface):
 				faces.append(surface)
 		for wire in shell.getWires():
 			buildWire(root, wire, transform)
+	if (threads > 0):
+		logAlways(u"    ... %s: %d thread faces left out - native import can't build threads yet, import with 'convert to STEP' to get them", name, threads)
 
 	if (len(faces) > 0):
 		try:

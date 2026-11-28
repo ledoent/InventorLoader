@@ -667,6 +667,10 @@ def _createSurfaceSpline(acisFace):
 		surface = surface.getSurface()
 	if (surface.spline):
 		return _createSurfaceBS(surface, acisFace.sense)
+	if (surface.subtype == 'helix_spl_line'):
+		bss = surface.buildHelixLine()
+		if (bss is not None):
+			return _createSurfaceBSpline(bss, surface, acisFace.sense)
 	shape = acisFace.build()
 	if (isinstance(shape, Part.BSplineSurface)):
 		return _createSurfaceBSpline(shape, surface, acisFace.sense)

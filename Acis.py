@@ -1816,6 +1816,18 @@ class Face(Topology):
 					else:
 						self.shape = surface
 		return self.shape
+	def isThreadFace(self):
+		'''A thread flank ('helix_spl_line'), or a face sharing a helix edge with one.'''
+		if (isHelixLine(self.getSurface())):
+			return True
+		for loop in self.getLoops():
+			for coedge in loop.getCoEdges():
+				curve = coedge.getEdge().getCurve()
+				if (isinstance(curve, CurveInt) and (curve.subtype == 'helix_int_cur')):
+					partner = coedge.getPartner()
+					if ((partner is not None) and isinstance(partner.getOwner(), Loop) and isHelixLine(partner.getOwner().getFace().getSurface())):
+						return True
+		return False
 	def isCone(self):   return isinstance(self.getSurface(), SurfaceCone)
 	def isMesh(self):   return isinstance(self.getSurface(), SurfaceMesh)
 	def isPlane(self):  return isinstance(self.getSurface(), SurfacePlane)
@@ -3488,13 +3500,80 @@ class SurfaceSpline(Surface):
 		self.radius, i  = getLength(chunks, i) # radius of the circle
 		return i
 	def setHelixLine(self, chunks, index, inventor):
+		'''Autodesk ASM: a straight line swept along a helix (e.g. thread flanks).
+		S(u, t) = C(t) + u * (1 + a*q) * (x*rho(t) + y*tau(t)) + u * z*axis, with C the helix (taper a, q = t/2pi),
+		rho = major*cos(t) + minor*sin(t) and tau = minor*cos(t) - major*sin(t). t is in radians; u has no unit:
+		x and y scale major and minor, z is a length.'''
 		self.subtype = 'helix_spl_line'
-		self.angle, i  = getInterval(chunks, index, MIN_PI, MAX_PI, 1.0)
-		self.dime1, i  = getInterval(chunks, i, -MAX_LEN, MAX_LEN, 1.0)
+		self.rangeLine, i  = getInterval(chunks, index, MIN_0, MIN_0, 1.0)  # u
+		self.rangeHelix, i = getInterval(chunks, i, MIN_0, MIN_0, 1.0)      # t
 		self.path = CurveInt(subtype="helix_int_cur")
 		i = self.path.setHelix(chunks, i, inventor)
-		self.origin, i = getLocation(chunks, i)
+		self.direction, i = getVector(chunks, i)
 		return i
+	def getHelixLine(self):
+		'''(helix, x, y, z) with z converted to model units.'''
+		return self.path.helix, self.direction.x, self.direction.y, self.direction.z * getScale()
+	def buildHelixLine(self):
+		'''B-spline surface for 'helix_spl_line': exact (degree 1) along the line, built along the helix like the
+		helix edges themselves, so its u = const lines run on the thread's helix edges.'''
+		if (getattr(self, '_helixLine', None) is not None):
+			return self._helixLine
+		helix, x, y, z = self.getHelixLine()
+		axis = helix.vecAxis
+		if ('I' in (self.rangeLine.getLowerType(), self.rangeLine.getUpperType())):
+			return None # no finite line, nothing to build
+		u0, u1 = self.rangeLine.getLowerLimit(), self.rangeLine.getUpperLimit()
+		rangeT = self.rangeHelix
+		if ('I' in (rangeT.getLowerType(), rangeT.getUpperType())):
+			rangeT = helix.radAngles
+		t0, t1 = rangeT.getLowerLimit(), rangeT.getUpperLimit()
+		if (not (t1 > t0) or ('I' in (rangeT.getLowerType(), rangeT.getUpperType()))):
+			return None
+		f1 = helix.facApex / (2 * pi)
+		def lineRow(u):
+			def evaluate(t):
+				c0, c1, c2, c3 = helix.evaluate(t)
+				f  = 1 + helix.facApex * t / (2 * pi)
+				r0, r1 = helix.getRadial(t)
+				l0 = r0 * x + r1 * y
+				l1 = r1 * x - r0 * y
+				d0 = l0 * f + axis * z
+				d1 = l0 * f1 + l1 * f
+				d2 = l1 * (2 * f1) - l0 * f
+				d3 = l0 * (-3 * f1) - l1 * f
+				return c0 + d0 * u, c1 + d1 * u, c2 + d2 * u, c3 + d3 * u
+			return evaluate
+		rows      = (lineRow(u0), lineRow(u1))
+		radial    = lambda p: (p - helix.posCenter) - axis * (p - helix.posCenter).dot(axis) # distance from the axis
+		radius    = max(radial(row(t)[0]).Length for row in rows for t in (t0, t1))
+		tolerance = HELIX_TOLERANCE * max(radius, 1.0)
+		for spans in (6, 8, 12, 16):
+			curves = [buildHermiteBSpline(row, t0, t1, spans) for row in rows]
+			if (curves[0].getMultiplicities() != curves[1].getMultiplicities()):
+				curves = [buildHermiteBSpline(row, t0, t1, spans, False) for row in rows]
+			if (max(getMaxDeviation(c, row) for c, row in zip(curves, rows)) <= tolerance):
+				break
+		bss = Part.BSplineSurface()
+		bss.buildFromPolesMultsKnots([c.getPoles() for c in curves], [2, 2], curves[0].getMultiplicities(), [u0, u1], curves[0].getKnots(), False, False, 1, 7)
+		self._helixLine = bss
+		return bss
+	def getHelixLineParameter(self, point):
+		'''(u, t) of a point on a 'helix_spl_line' surface. Solved directly for the usual thread flank (no taper,
+		line in the radial-axial plane); returns None otherwise. The caller checks how close the point is.'''
+		helix, x, y, z = self.getHelixLine()
+		axis  = helix.vecAxis
+		pitch = helix.dirPitch.dot(axis)
+		R     = helix.dirMajor.Length
+		if ((fabs(helix.facApex) > 1e-12) or (fabs(y) > 1e-9) or (fabs(x) < 1e-9) or (fabs(pitch) < 1e-12) or (R < 1e-12)):
+			return None
+		d = point - helix.posCenter
+		h = d.dot(axis)
+		w = d - axis * h
+		u = (w.Length / R - 1.0) / x
+		t = atan2(w.dot(helix.dirMinor), w.dot(helix.dirMajor))
+		t += 2 * pi * round((2 * pi * (h - u * z) / pitch - t) / (2 * pi)) # the turn follows from the height
+		return u, t
 	def setLoft(self, chunks, index, inventor):
 		self.ls1, i   = self._readLofSection(chunks, index, inventor)
 		self.ls2, i   = self._readLofSection(chunks, i, inventor)
@@ -4015,8 +4094,9 @@ class SurfaceSpline(Surface):
 
 				self.shape = Part.Wire(path).makePipeShell((Part.Wire(profile1), Part.Wire(profile2)), False, True, 0) # Face
 #			elif (self.subtype == 'helix_spl_line'):
-#				# TODO pt1 = ???, pt2 = ???
-#				self.shape = self.path.helix.buildSurfaceLine(pt1, pt2)
+#				# Not yet: native faces are cut out of the untrimmed surface with generalFuse, which hangs on a
+#				# many-turn thread flank. 'convert to STEP' builds them (Acis2Step uses buildHelixLine directly).
+#				self.shape = self.buildHelixLine().toShape()
 			else:
 				if (hasattr(self, 'spline')):
 					self.shape = createBSplinesSurface(self.spline)
