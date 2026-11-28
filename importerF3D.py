@@ -158,24 +158,33 @@ def read_manifest(f3d, path):
 
 	return folder
 
+def _getZstdDecompress():
+	import io
+	try:
+		import zstandard
+		dctx = zstandard.ZstdDecompressor()
+		def decompress(data):
+			with dctx.stream_reader(io.BytesIO(data), read_across_frames=True) as reader: # decompress() stops after the first frame
+				return reader.read()
+		return decompress
+	except ImportError:
+		pass
+	try:
+		from backports import zstd # the module Python 3.14 has as compression.zstd
+		return zstd.decompress
+	except ImportError:
+		raise ImportError("This Fusion file uses Zstandard compression (zip method 93): install the Python package 'zstandard' for FreeCAD, or use a FreeCAD built with Python 3.14 or newer.")
+
 def _zip_without_zstd(filename):
 	'''Fusion files saved since 2025 compress entries with Zstandard (zip method 93), which Python's
-	zipfile only reads from 3.14 on. Rewrite such archives as an uncompressed copy in the temp folder.'''
-	import os, struct, tempfile, zipfile
+	zipfile only reads from 3.14 on. Before that, rewrite such archives as an uncompressed copy in a
+	new temp folder, which the caller removes.'''
+	import os, struct, tempfile, zipfile, zlib
 	with zipfile.ZipFile(filename) as src:
 		infos = src.infolist()
-		if (not any(i.compress_type == 93 for i in infos)):
+		if ((not any(i.compress_type == 93 for i in infos)) or hasattr(zipfile, 'ZIP_ZSTANDARD')):
 			return filename
-		try:
-			from compression import zstd # Python 3.14+
-			decompress = lambda data, size: zstd.decompress(data)
-		except ImportError:
-			try:
-				import zstandard
-			except ImportError:
-				raise ImportError("This Fusion file uses Zstandard compression (zip method 93): install the Python package 'zstandard' for FreeCAD, or use a FreeCAD built with Python 3.14 or newer.")
-			dctx = zstandard.ZstdDecompressor()
-			decompress = lambda data, size: dctx.decompress(data, max_output_size=max(size, 1))
+		decompress = _getZstdDecompress()
 		out = os.path.join(tempfile.mkdtemp(dir=getTempFolder()), os.path.basename(filename)) # removed by the caller
 		with open(filename, 'rb') as raw, zipfile.ZipFile(out, 'w', zipfile.ZIP_STORED) as dst:
 			for i in infos:
@@ -183,7 +192,9 @@ def _zip_without_zstd(filename):
 					raw.seek(i.header_offset)
 					nlen, xlen = struct.unpack('<HH', raw.read(30)[26:30])
 					raw.seek(i.header_offset + 30 + nlen + xlen)
-					data = decompress(raw.read(i.compress_size), i.file_size)
+					data = decompress(raw.read(i.compress_size))
+					if ((len(data) != i.file_size) or ((zlib.crc32(data) & 0xFFFFFFFF) != i.CRC)):
+						raise IOError(u"%s: entry '%s' is damaged (size or CRC doesn't match)" %(os.path.basename(filename), i.filename))
 				else:
 					data = src.read(i)
 				dst.writestr(zipfile.ZipInfo(i.filename, date_time=i.date_time), data)
