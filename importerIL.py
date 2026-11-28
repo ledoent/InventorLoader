@@ -5,7 +5,7 @@ importer.py:
 Collection of 3D Mesh importers
 '''
 
-import os, sys, FreeCAD, FreeCADGui, importerSAT, importerDXF, Import_IPT, importerF3D
+import os, sys, FreeCAD, FreeCADGui, importerSAT, Import_IPT, importerF3D
 import Acis, importerClasses
 from importerUtils   import canImport, logInfo, logWarning, logError, logAlways, getAuthor, getComment, getLastModifiedBy, setThumbnail
 from olefile         import isOleFile
@@ -49,6 +49,11 @@ def read(filename):
 		if (importerSAT.readBinary(filename)):
 			return importerSAT
 	elif (ext == '.dxf'):
+		try:
+			import importerDXF # needs ezdxf, so load it only here: the other formats must work without it
+		except ImportError as e:
+			logError(u"Can't import DXF files: the Python package 'ezdxf' could not be loaded (%s). Reinstall InventorLoader with the Addon Manager, or install ezdxf for FreeCAD's Python, then restart FreeCAD.", e)
+			return None
 		if (importerDXF.read(filename)):
 			return importerDXF
 	elif (ext == '.iam'):
