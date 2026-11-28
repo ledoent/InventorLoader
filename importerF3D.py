@@ -176,9 +176,7 @@ def _zip_without_zstd(filename):
 				raise ImportError("This Fusion file uses Zstandard compression (zip method 93): install the Python package 'zstandard' for FreeCAD, or use a FreeCAD built with Python 3.14 or newer.")
 			dctx = zstandard.ZstdDecompressor()
 			decompress = lambda data, size: dctx.decompress(data, max_output_size=max(size, 1))
-		root = os.path.join(tempfile.gettempdir(), u"InventorLoader")
-		os.makedirs(root, exist_ok=True)
-		out = os.path.join(root, os.path.basename(filename))
+		out = os.path.join(tempfile.mkdtemp(dir=getTempFolder()), os.path.basename(filename)) # removed by the caller
 		with open(filename, 'rb') as raw, zipfile.ZipFile(out, 'w', zipfile.ZIP_STORED) as dst:
 			for i in infos:
 				if (i.compress_type == 93):
@@ -200,6 +198,7 @@ def read(filename):
 	refs = []
 	result = is_zipfile(filename)
 	if (result):
+		original = filename
 		filename = _zip_without_zstd(filename)
 	data = None
 	meta = None
@@ -228,6 +227,8 @@ def read(filename):
 			smb_files.extend(smb_only)
 		bulk_data = (data, meta)
 		f3d.close()
+		if (filename != original): # the readers hold their data, the decompressed copy is not needed any more
+			shutil.rmtree(os.path.dirname(filename), True)
 	return result
 
 def importModel(root):

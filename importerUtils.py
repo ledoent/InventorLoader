@@ -1017,13 +1017,31 @@ def cleanDumpFolder():
 		elif os.path.isdir(p):
 			shutil.rmtree(p)
 
+def getTempFolder():
+	'''InventorLoader's folder in the system temp folder, private to the user: on Linux the temp folder is shared.'''
+	import tempfile, getpass
+	try:
+		user = getpass.getuser()
+	except Exception:
+		user = 'user'
+	folder = os.path.join(tempfile.gettempdir(), u"InventorLoader-%s" %(user))
+	if (os.path.islink(folder)):
+		raise IOError(u"'%s' is a symbolic link" %(folder))
+	if (not os.path.isdir(folder)):
+		os.makedirs(folder, 0o700)
+	if (hasattr(os, 'getuid') and (os.stat(folder).st_uid != os.getuid())):
+		raise IOError(u"'%s' belongs to another user" %(folder))
+	return folder
+
 def setDumpFolder(anyInputFile):
 	global _dump_folder
 	fileParts = os.path.splitext(anyInputFile)
 	# keep debug dumps in the temp folder, not next to the imported file
-	import tempfile
-	_dump_root = os.path.join(tempfile.gettempdir(), u"InventorLoader")
-	os.makedirs(_dump_root, exist_ok=True)
+	try:
+		_dump_root = getTempFolder()
+	except Exception as e:
+		logWarning(u"Can't use the temp folder for debug dumps (%s)" %(e))
+		_dump_root = os.path.dirname(os.path.abspath(anyInputFile))
 	_dump_folder = os.path.join(_dump_root, u"%s_%s" %(os.path.basename(fileParts[0]), fileParts[1][1:]))
 
 	if (os.path.exists(_dump_folder)):
