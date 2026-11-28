@@ -220,8 +220,10 @@ def read(filename):
 		except Exception:
 			folder = None # newer (assembly) manifests are not understood
 		if (not folder) or (not any(n.startswith(folder + '[Active]/') for n in f3d.namelist())):
-			active = [n for n in f3d.namelist() if '[Active]/' in n]
+			# take the active design that has B-reps, else any active design
+			active = [n for n in f3d.namelist() if '[Active]/Breps.BlobParts/' in n] or [n for n in f3d.namelist() if '[Active]/' in n]
 			folder = active[0].split('[Active]/')[0] if (active) else 'FusionAssetName'
+			logInfo(u"    ... manifest not understood, reading '%s[Active]'", folder)
 		folderPreview = folder + '[Active]/Previews/'
 		folderBreps   = folder + '[Active]/Breps.BlobParts/'
 		fileBulk      = folder + '[Active]/Design1/BulkStream.dat'
