@@ -76,11 +76,14 @@ Only files from INVENTOR V2010 or newer are supported.
 
 ### ACIS (`sat`) Native Import
 - Blending surfaces are not yet supported.
-- Helix surfaces are not yet supported for lines.
+- Threads are left out: helix surfaces for lines (thread flanks) and the faces sharing their helix edges.
+  Import with STEP conversion to get them.
 - Interpolated curves and surfaces defined by laws are omitted if they don't have spline data.
 
 ### STEP Conversion Import
-STEP converts the ACIS data from SAT or IPT files. Therefore any limitation is inherited.
+STEP converts the ACIS data from SAT or IPT files. Therefore any limitation is inherited, except for threads:
+helix surfaces for lines (thread flanks) are converted as exact B-spline surfaces, so threaded parts become solids.
+Coils from Inventor (helix surfaces for circles) can come out wrong; the log then says that a helix misses its vertices.
 
 Autodesk Inventor files have OLE2 files.  
 This allows embedding Excel workbooks e.g.:  
