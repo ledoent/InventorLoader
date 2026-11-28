@@ -245,38 +245,63 @@ def importModel(root):
 	return
 
 def _insert_as_solids(stepfile, docName):
-	'''The ACIS->STEP export writes loose faces: sew them into closed solids where possible.'''
+	'''The ACIS->STEP export writes loose faces: sew them into closed solids where possible. Faces that don't close
+	a solid are kept as '<name>_open_faces'. Returns the new objects as (object, 'solid' | 'open_faces').'''
 	import os, FreeCAD, Part
-	shape = Part.read(stepfile)
-	sewn = shape.copy()
+	sewn = Part.read(stepfile)
 	sewn.sewShape()
-	solids = [Part.Solid(shell) for shell in sewn.Shells if shell.isClosed()]
 	doc = FreeCAD.getDocument(docName)
 	name = _label or os.path.splitext(os.path.basename(stepfile))[0]
-	finite = lambda shape: shape.BoundBox.isValid() and shape.BoundBox.DiagonalLength < 1e5 # mm; broken thread geometry can be 'infinite'
-	solids = [solid for solid in solids if finite(solid)]
+	finite = lambda shape: shape.BoundBox.isValid() and (shape.BoundBox.DiagonalLength < 1e9) # mm; guards against broken geometry
+	solids, faces, dropped = [], [], 0
+	for shell in sewn.Shells:
+		if (shell.isClosed()):
+			solids.append(Part.Solid(shell))
+		else:
+			faces += shell.Faces
+	inShells = set(face.hashCode() for shell in sewn.Shells for face in shell.Faces)
+	faces += [face for face in sewn.Faces if face.hashCode() not in inShells] # faces that sewed to nothing
+	kept = [shape for shape in solids + faces if finite(shape)]
+	if (len(kept) < len(solids) + len(faces)):
+		logWarning(u"    ... %s: %d shapes dropped, their size is not finite", name, len(solids) + len(faces) - len(kept))
+	solids = [shape for shape in kept if shape.ShapeType == 'Solid']
+	faces  = [shape for shape in kept if shape.ShapeType == 'Face']
+	created = []
 	for i, solid in enumerate(solids):
 		if (solid.Volume < 0):
 			solid.reverse()
-		obj = doc.addObject('Part::Feature', name if (len(solids) == 1) else '%s_%d' %(name, i))
+		label = name if (len(solids) == 1) else u"%s_%d" %(name, i + 1)
+		if (not solid.isValid()):
+			logWarning(u"    ... %s: the solid is not valid", label)
+		obj = doc.addObject('Part::Feature', label)
+		obj.Label = label # addObject only sanitizes the name
 		obj.Shape = solid
-	open_faces = [face for shell in sewn.Shells if not shell.isClosed() for face in shell.Faces if finite(face)]
-	if (open_faces):
-		obj = doc.addObject('Part::Feature', name + '_open_faces')
-		obj.Shape = Part.makeCompound(open_faces)
+		created.append((obj, 'solid'))
+	if (faces):
+		obj = doc.addObject('Part::Feature', name + u"_open_faces")
+		obj.Label = name + u"_open_faces"
+		obj.Shape = Part.makeCompound(faces)
+		created.append((obj, 'open_faces'))
 	doc.recompute()
+	return created
 
-def convertModel(docName):
+def convertModel(docName, root = None):
+	'''Import every B-rep through STEP; returns the new objects as (object, 'solid' | 'open_faces').'''
 	global smb_files
+	created = []
 	for acis in smb_files:
 		bodies = resolveNodes(acis)
 		stepfile = export(acis.name, acis.header, bodies)
-		_insert_as_solids(stepfile, docName)
+		created += _insert_as_solids(stepfile, docName)
+	if (root is not None):
+		for obj, role in created:
+			root.addObject(obj)
+	return created
 
 def create3dModel(root, doc):
 	strategy = chooseImportStrategyAcis()
 	if (strategy in (STRATEGY_SAT, STRATEGY_NATIVE)):
 		importModel(root)
 	elif (strategy == STRATEGY_STEP):
-		convertModel(doc.Name)
+		convertModel(doc.Name, root)
 	return
