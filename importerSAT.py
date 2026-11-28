@@ -5,7 +5,7 @@ importerSAT.py:
 Collection of classes necessary to read and analyse Autodesk (R) Invetor (R) files.
 '''
 
-import os, FreeCAD, Part, ImportGui, io
+import os, FreeCAD, Part, io
 from importerUtils   import logInfo, logAlways, chooseImportStrategyAcis, STRATEGY_SAT, STRATEGY_NATIVE, STRATEGY_STEP, setDumpFolder, getDumpFolder
 from Acis2Step       import export
 from Acis            import TAG_ENTITY_REF, getReader, setReader, AcisReader, createEntity, init
@@ -146,6 +146,7 @@ def convertModel(group, docName):
 	bodies = resolveNodes(acis)
 
 	stepfile = export(acis.name, acis.header, bodies)
+	import ImportGui # needs the GUI: imported only here, so the readers also work in console mode
 	ImportGui.insert(stepfile, docName)
 
 def readText(fileName):

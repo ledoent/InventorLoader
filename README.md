@@ -22,6 +22,8 @@ This Addon also requires additional python packages:
 * https://pypi.python.org/pypi/xlwt - for writing embedded Excel workbooks
 * http://www.decalage.info/python/olefileio - olefile for reading Microsoft OLE(2)
     files.
+* https://pypi.org/project/zstandard - for Fusion files saved since 2025 and Fusion
+    archives (*.f3z), which use Zstandard compression; not needed with Python 3.14 or newer
 
 ## Installation
 ### Automatic Install (recommended)
@@ -91,6 +93,16 @@ This allows embedding Excel workbooks e.g.:
   * **feature base**: the addon tries to rebuild all the features.
   * **SAT based**: like STEP file, model will be imported based on FACE, EDGES and VERTICES.
   * **STEP based**: The ACIS model will be converted into STEP and imported afterwards.
+
+### Fusion import (`f3d`, `f3z`)
+- Fusion files are read through the ACIS bodies they contain. The design history (timeline,
+  sketches, parameters) is not imported.
+- With STEP conversion the bodies are sewn into solids. Faces that don't close a solid are kept
+  as `<name>_open_faces`.
+- Fusion archives (`f3z`) import every design the assembly references, labelled with its
+  component name, using STEP conversion. The assembly's placements, joints and repeated
+  instances are not read: parts appear where they sit in their own design.
+- Debug dumps are written to `InventorLoader-<user>` in the system's temp folder.
 
 ### DXF import
 DXF files contains sometimes 3D-Solids. These are represented as SAT/SAB content.
